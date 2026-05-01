@@ -1,0 +1,6 @@
+# HTTP client for Visier REST APIs
+requests>=2.28.0
+# Optional: load profiles from config.yaml
+PyYAML>=6.0
+# Optional: load secrets from a local .env file (see config.py)
+python-dotenv>=1.0.0
