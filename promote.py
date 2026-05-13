@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CLI: load ``config.yaml`` and run the full SDLC promotion (Steps 0–5).
+CLI: load ``config.yaml`` and run the full SDLC promotion (Steps 0–5, or 0–4 with ``--dry-run``).
 
 Usage (from this directory)::
 
@@ -9,6 +9,7 @@ Usage (from this directory)::
     python promote.py
     python promote.py --mode latest
     python promote.py --mode all
+    python promote.py --dry-run
 
 Troubleshooting draft project **name** vs API: set ``VISIER_SDLC_DEBUG=1`` and run again;
 look for log lines tagged ``[SDLC troubleshooting]``. Unset the variable (or remove the
@@ -34,7 +35,10 @@ from visier_sdlc.exceptions import VisierSDLCError
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run Visier SDLC promotion: export from the source tenant, import and publish on the target tenant.",
+        description=(
+            "Run Visier SDLC promotion: export from the source tenant, import on the target tenant, "
+            "and publish unless --dry-run is set."
+        ),
     )
     parser.add_argument(
         "--mode",
@@ -51,6 +55,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         default="config.yaml",
         metavar="PATH",
         help="Path to config YAML (default: config.yaml).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run through Step 4 (import) then stop; do not commit and publish (Step 5).",
     )
     return parser.parse_args(argv)
 
@@ -89,8 +98,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
         export_full_published_history=full_history,
         auto_draft_naming=args.mode,
+        dry_run=args.dry_run,
     )
-    logging.info("Export mode: %s (full_published_history=%s)", args.mode, full_history)
+    logging.info(
+        "Export mode: %s (full_published_history=%s, dry_run=%s)",
+        args.mode,
+        full_history,
+        args.dry_run,
+    )
 
     try:
         result = run_sdlc_promotion(source, target, request)
@@ -103,7 +118,10 @@ def main(argv: list[str] | None = None) -> int:
     print("Create draft (Step 3) response:", result.new_project)
     # Step 5: Visier often returns a *new* `name` for the published production version, e.g.
     # "Published project through the Project Management API: …" — that is not the Step 3 draft title.
-    print("Publish (Step 5) response:", result.publish_result)
+    if result.publish_result is not None:
+        print("Publish (Step 5) response:", result.publish_result)
+    else:
+        print("Publish (Step 5): skipped (--dry-run). Draft id:", result.new_project.get("id"))
     return 0
 
 

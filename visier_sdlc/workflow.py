@@ -73,14 +73,22 @@ def _base_url_for_description(base: str) -> str:
 
 
 def _published_row_for_id(history: dict[str, Any], version_id: str) -> dict[str, Any] | None:
+    """
+    Return the ``publishedVersions`` entry whose ``id`` matches ``version_id``.
+
+    Match is by stripped string equality on both sides. Returns ``None`` if there is no
+    such row (no fallback to another version).
+    """
+    want = str(version_id).strip()
     versions = history.get("publishedVersions")
     if not isinstance(versions, list):
         return None
     for v in versions:
-        if isinstance(v, dict) and v.get("id") == version_id:
+        if not isinstance(v, dict):
+            continue
+        got = str(v.get("id", "")).strip()
+        if got and got == want:
             return v
-    if versions and isinstance(versions[0], dict):
-        return versions[0]
     return None
 
 
@@ -143,7 +151,13 @@ def build_auto_draft_name_and_description(
 
     row = _published_row_for_id(history, exported_start_version_id)
     if not row:
-        raise ValueError("Cannot build latest draft name: no matching published version row")
+        raise ValueError(
+            "Cannot build latest draft name: no publishedVersions row with id matching "
+            f"{exported_start_version_id!r}. The exported version must appear in the same "
+            "Step 1 history used for auto naming (e.g. use a large enough list limit, "
+            "export_full_published_history, or ensure manual export ids are present on the "
+            "listed page)."
+        )
     pv_name = (row.get("name") or "Published version").strip() or "Published version"
     pv_id = str(row.get("id") or exported_start_version_id)
 
@@ -253,7 +267,8 @@ class PromotionResult:
     export_zip_size_bytes: int
     new_project: dict[str, Any]
     import_result: dict[str, Any]
-    publish_result: dict[str, Any]
+    publish_result: dict[str, Any] | None = None
+    """Step 5 JSON when publish ran; ``None`` when :attr:`PromotionRequest.dry_run` skipped publish."""
 
 
 @dataclass
@@ -281,6 +296,8 @@ class PromotionRequest:
     # When set to ``"latest"`` or ``"all"``, ``name`` / ``description`` on ``new_project`` are
     # replaced using the source profile and Step 1 history (vanity + base URL in both cases).
     auto_draft_naming: Literal["latest", "all"] | None = None
+    # When True, run Steps 0–4 only: draft is created and import completes; Step 5 publish is skipped.
+    dry_run: bool = False
 
 
 def pick_export_version_ids(
@@ -366,9 +383,9 @@ def run_sdlc_promotion(
     request: PromotionRequest,
 ) -> PromotionResult:
     """
-    Run Steps 0–5: authenticate *source* and *target* tenants, list source published history,
-    export ZIP, create draft on target, import, publish. Stops on the first error with
-    a :class:`VisierSDLCError`.
+    Run Steps 0–5 (or 0–4 when ``request.dry_run``): authenticate *source* and *target* tenants,
+    list source published history, export ZIP, create draft on target, import, and unless
+    ``dry_run`` is set, publish. Stops on the first error with a :class:`VisierSDLCError`.
 
     Export version ids for Step 2 are resolved from the Step 1 response unless you set
     ``export_start_version_id`` / ``export_end_version_id``. Use
@@ -439,6 +456,21 @@ def run_sdlc_promotion(
     if not project_id:
         raise VisierSDLCError("Create project response missing 'id' field; cannot import.", step=3)
     imported = step4_import_zip_into_target_project(target, str(project_id), zip_bytes)
+    if request.dry_run:
+        logger.info(
+            "Dry run: stopping before Step 5. Draft project %s exists on target with import applied; "
+            "not publishing.",
+            project_id,
+        )
+        return PromotionResult(
+            published_versions_list=history,
+            export_start_version_id=start_id,
+            export_end_version_id=end_id,
+            export_zip_size_bytes=len(zip_bytes),
+            new_project=created,
+            import_result=imported,
+            publish_result=None,
+        )
     published = step5_publish_target_project(target, str(project_id))
     logger.info("SDLC promotion finished. Draft project %s published in target tenant.", project_id)
     return PromotionResult(
